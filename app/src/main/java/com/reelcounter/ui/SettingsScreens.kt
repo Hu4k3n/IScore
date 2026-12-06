@@ -4,13 +4,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.reelcounter.analytics.ScoreSettings
 import com.reelcounter.data.Dashboard
 
 @Composable
@@ -23,7 +27,10 @@ internal fun SettingsScreen(
     onPause: () -> Unit,
     onTimer: () -> Unit,
     onDelete: () -> Unit,
+    onScoreEdit: ((ScoreSettings) -> ScoreSettings) -> Unit,
 ) {
+    val scoreSettings = data.nextScoreSettings
+    var editBudget by rememberSaveable { mutableStateOf(false) }
     LazyColumn(contentPadding = ScreenPadding, verticalArrangement = Arrangement.spacedBy(15.dp)) {
         item {
             CardPanel {
@@ -36,7 +43,7 @@ internal fun SettingsScreen(
                     },
                     color = if (data.enabled) LocalAccent.current else Quiet,
                 )
-                Text("IScore uses Android’s activity history to measure foreground use. Your activity and preferences stay on this device.", color = Quiet)
+                Text("iScore uses Android’s activity history to measure foreground use. Your activity and preferences stay on this device.", color = Quiet)
                 if (data.enabled) {
                     OutlinedButton(onClick = onPause) { Text("Pause analytics") }
                 } else {
@@ -55,9 +62,31 @@ internal fun SettingsScreen(
             }
         }
         item {
+            CardPanel {
+                Section("Brain Score")
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Shared daily target", Modifier.weight(1f))
+                    TextButton(onClick = { editBudget = true }) { Text("${scoreSettings.budgetMinutes} min") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Include work apps", Modifier.weight(1f))
+                    AccessibleSwitch("Include work apps", scoreSettings.includeWork) { enabled ->
+                        onScoreEdit { it.copy(includeWork = enabled) }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Penalty for exceeding the daily target", Modifier.weight(1f))
+                    AccessibleSwitch("Penalty for exceeding the daily target", scoreSettings.globalPenalty) { enabled ->
+                        onScoreEdit { it.copy(globalPenalty = enabled) }
+                    }
+                }
+                Caption("The target is in weighted minutes. Set an app’s scoring category and use in App Detail. Changes apply on the next reporting day.")
+            }
+        }
+        item {
             CardPanel(onClick = onTimer) {
                 Section("Floating timer", if (running) "Running" else "Stopped")
-                Text("Choose which apps show a timer for the current visit.", color = Quiet)
+                Text("Choose which apps show their daily usage time.", color = Quiet)
             }
         }
         item {
@@ -77,6 +106,29 @@ internal fun SettingsScreen(
             }
         }
     }
+    if (editBudget) {
+        var text by rememberSaveable { mutableStateOf(scoreSettings.budgetMinutes.toString()) }
+        val minutes = text.toIntOrNull()?.takeIf { it in 1..1440 }
+        AlertDialog(
+            onDismissRequest = { editBudget = false },
+            title = { Text("Shared daily target") },
+            text = {
+                OutlinedTextField(
+                    value = text, onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) text = it },
+                    label = { Text("Weighted minutes per day") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    supportingText = { Text("Enter 1 to 1,440 minutes.") },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    minutes?.let { budget -> onScoreEdit { it.copy(budgetMinutes = budget) } }
+                    editBudget = false
+                }, enabled = minutes != null) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editBudget = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable
@@ -95,12 +147,17 @@ internal fun TimerSettings(
     val selected = data.apps.count { data.preference(it.packageId).timer }
     val choices = listOf("Top left", "Top right", "Bottom left", "Bottom right")
     var open by remember { mutableStateOf(false) }
+    var search by rememberSaveable { mutableStateOf("") }
+    val query = search.trim()
+    val filteredApps = remember(data.apps, query) {
+        data.apps.filter { it.label.contains(query, ignoreCase = true) || it.packageId.contains(query, ignoreCase = true) }
+    }
 
     LazyColumn(contentPadding = ScreenPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             CardPanel {
                 Section(if (running) "Timer running" else "Timer stopped")
-                Text("The timer starts over each time you return to a selected app.", color = Quiet)
+                Text("The timer resumes each app’s daily foreground time and resets at midnight in your reporting time zone.", color = Quiet)
                 if (!data.enabled || !data.access) {
                     Caption(if (!data.access) "Usage Access required" else "Analytics must be enabled")
                     TextButton(onClick = onSetup) { Text("Open analytics settings") }
@@ -133,8 +190,18 @@ internal fun TimerSettings(
             }
         }
         item { Section("Show timer", "$selected selected") }
-        if (data.apps.isEmpty()) item { Text("No eligible apps found.", color = Quiet) }
-        items(data.apps, key = { it.packageId }) { app ->
+        item {
+            OutlinedTextField(
+                value = search, onValueChange = { search = it },
+                label = { Text("Search apps") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (filteredApps.isEmpty()) {
+            item {
+                Text(if (data.apps.isEmpty()) "No eligible apps found." else "No apps match your search.", color = Quiet)
+            }
+        }
+        items(filteredApps, key = { it.packageId }) { app ->
             CardPanel(onClick = { onApp(app.packageId) }) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                     AppIcon(app, app.label)

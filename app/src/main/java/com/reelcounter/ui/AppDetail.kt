@@ -27,6 +27,8 @@ internal fun AppDetail(
     id: String,
     onEdit: ((AppPreference) -> AppPreference) -> Unit,
     onTimer: (Boolean) -> Unit,
+    initialDay: LocalDate? = null,
+    onScoreRule: ((ScoreAppRule) -> ScoreAppRule) -> Unit,
 ) {
     val today = data.today
     val preference = data.preference(id)
@@ -43,12 +45,14 @@ internal fun AppDetail(
     val appFirstDay = minOf(data.firstDay, appRows.keys.minOrNull() ?: today)
     val ranges = buildList {
         add(Range.Week)
-        if (appFirstDay <= today.minusDays(29)) add(Range.Month)
-        if (usedDays.size > 7) add(Range.All)
+        if (appFirstDay <= today.minusDays(29) || initialDay?.let { it < week.first() } == true) add(Range.Month)
+        if (usedDays.size > 7 || initialDay?.let { it < today.minusDays(29) } == true) add(Range.All)
     }
-    var selectedRange by rememberSaveable(id) { mutableStateOf(Range.Week) }
+    var selectedRange by rememberSaveable(id) {
+        mutableStateOf(ranges.firstOrNull { initialDay == null || initialDay >= it.first(today, appFirstDay) } ?: Range.Week)
+    }
     val range = selectedRange.takeIf { it in ranges } ?: Range.Week
-    var selectedDate by rememberSaveable(id) { mutableStateOf<Long?>(null) }
+    var selectedDate by rememberSaveable(id) { mutableStateOf(initialDay?.toEpochDay()) }
     val first = range.first(today, appFirstDay)
     val selected = selectedDate?.let(LocalDate::ofEpochDay)?.coerceIn(first, today) ?: today
     var showCategory by remember { mutableStateOf(false) }
@@ -155,20 +159,46 @@ internal fun AppDetail(
                 }
                 HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Count toward Brain Score", Modifier.weight(1f))
-                    AccessibleSwitch("Count toward Brain Score", preference.counted) { counted -> onEdit { it.copy(counted = counted) } }
-                }
-                HorizontalDivider()
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Show timer", Modifier.weight(1f))
                     AccessibleSwitch("Show timer", preference.timer, enabled = data.app(id) != null, onChecked = onTimer)
                 }
+            }
+        }
+        item {
+            val rule = data.nextScoreSettings.rule(id)
+            CardPanel {
+                Section("Brain Score preferences")
+                ScoreChoice("Scoring category", rule.category, BalanceCategory.entries, {
+                    "${it.label} (${it.multiplier.toString().removeSuffix(".0")}×)"
+                }) {
+                    onScoreRule { current -> current.copy(category = it) }
+                }
+                ScoreChoice("App use", rule.use, AppUse.entries, { it.label }) {
+                    onScoreRule { current -> current.copy(use = it) }
+                }
+                Caption("The scoring category weights this app’s time toward the shared daily target. Changes apply on the next reporting day.")
             }
         }
     }
     if (showGoal) GoalDialog(preference.goalMinutes, onDismiss = { showGoal = false }) { minutes ->
         onEdit { it.copy(goalMinutes = minutes) }
         showGoal = false
+    }
+}
+
+@Composable
+private fun <T> ScoreChoice(title: String, selected: T, choices: List<T>, label: (T) -> String, onChoose: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, Modifier.weight(1f))
+        Box {
+            TextButton(onClick = { open = true }) { Text("${label(selected)}  ▾") }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                choices.forEach { choice ->
+                    DropdownMenuItem(text = { Text(label(choice)) }, onClick = { onChoose(choice); open = false })
+                }
+            }
+        }
     }
 }
 

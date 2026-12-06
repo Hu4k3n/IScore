@@ -37,8 +37,8 @@ private fun TierPreview(tier: Tier, value: Int) {
     ReelTheme(tier) {
         Box(Modifier.background(Background).padding(18.dp)) {
             CardPanel {
-                Caption("Brain Score · So far")
-                NumberText(value.toString(), 49, LocalAccent.current)
+                Caption("Brain Score · In progress")
+                NumberText("$value/100", 40, LocalAccent.current)
                 Section(tier.label)
                 ScoreArt(tier, still = true)
             }
@@ -56,13 +56,16 @@ private fun DashboardPreview() {
     val data = Dashboard(
         zone = zone, now = now, enabled = true, access = true,
         history = listOf(
-            DailyUsage("com.instagram.android", day, HOUR, 8, now - 10 * MINUTE),
-            DailyUsage("Reader", day, HOUR, 2, now - 2 * HOUR),
+            DailyUsage("com.instagram.android", day, HOUR, 8, now - 10 * MINUTE, overnight = 0),
+            DailyUsage("Reader", day, HOUR, 2, now - 2 * HOUR, overnight = 0),
             DailyUsage("Reader", day.minusDays(1), 100 * MINUTE, 4, day.start(zone) - HOUR),
         ),
         observed = listOf(Coverage(day.minusDays(1).start(zone), now)),
+        scoreTargets = mapOf(day to ScoreTargets(150, false, mapOf(
+            "com.instagram.android" to BalanceCategory.Social, "Reader" to BalanceCategory.Hobbies,
+        ))),
     )
-    ReelTheme(data.score(day)?.tier) {
+    ReelTheme(data.brainScore(day)?.tier) {
         Surface(color = Background) {
             Today(data, day, onDate = {}, onScore = {}, onApp = {}, onSetup = {})
         }

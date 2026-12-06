@@ -20,7 +20,6 @@ import android.hardware.input.InputManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -32,7 +31,6 @@ import androidx.core.content.ContextCompat
 import com.reelcounter.MainActivity
 import com.reelcounter.R
 import com.reelcounter.ReelCounterApp
-import com.reelcounter.analytics.Visit
 import com.reelcounter.data.hasUsageAccess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,9 +52,8 @@ class TimerService : Service() {
     private val power by lazy { getSystemService(PowerManager::class.java) }
     private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
     private var monitor: Job? = null
-    private var ticker: Job? = null
     private var chip: TextView? = null
-    private var anchor: Anchor? = null
+    private var chipCorner: Int? = null
     private var started = false
     private var receiverRegistered = false
     private val appOps by lazy { getSystemService(AppOpsManager::class.java) }
@@ -66,8 +63,6 @@ class TimerService : Service() {
             restartPolling()
         }
     }
-
-    private data class Anchor(val visit: Visit, val corner: Int)
 
     private val screenChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = restartPolling()
@@ -147,8 +142,8 @@ class TimerService : Service() {
                     stopSelf()
                     break
                 }
-                if (frame.revision == repository.timerRevision.value && awake() && frame.visit != null) {
-                    show(frame.visit, frame.corner)
+                if (frame.revision == repository.timerRevision.value && awake() && frame.elapsedToday != null) {
+                    show(frame.elapsedToday, frame.corner)
                 } else {
                     hide()
                 }
@@ -157,10 +152,14 @@ class TimerService : Service() {
         }
     }
 
-    private fun show(visit: Visit, corner: Int) {
-        if (anchor?.visit == visit && anchor?.corner == corner) return
+    private fun show(elapsedToday: Long, corner: Int) {
+        val seconds = elapsedToday / 1000
+        val display = String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
+        if (chipCorner == corner) {
+            chip?.text = display
+            return
+        }
         hide()
-        val start = SystemClock.elapsedRealtime() - (System.currentTimeMillis() - visit.start).coerceAtLeast(0)
         val view = TextView(this).apply {
             setTextColor(Color.WHITE)
             setTextSize(14f)
@@ -173,7 +172,7 @@ class TimerService : Service() {
                 cornerRadius = dp(14).toFloat()
                 setStroke(dp(1), 0xFF78E5E6.toInt())
             }
-            text = timerText(start)
+            text = display
         }
         try {
             windows.addView(view, layout(corner))
@@ -183,23 +182,7 @@ class TimerService : Service() {
             return
         }
         chip = view
-        anchor = Anchor(visit, corner)
-        ticker = scope.launch {
-            while (isActive) {
-                delay(1000)
-                if (!allowed() || !awake()) {
-                    hide()
-                    if (!allowed()) stopSelf()
-                    break
-                }
-                view.text = timerText(start)
-            }
-        }
-    }
-
-    private fun timerText(start: Long): String {
-        val seconds = ((SystemClock.elapsedRealtime() - start) / 1000).coerceAtLeast(0)
-        return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
+        chipCorner = corner
     }
 
     private fun layout(corner: Int) = WindowManager.LayoutParams(
@@ -227,11 +210,9 @@ class TimerService : Service() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
 
     private fun hide() {
-        ticker?.cancel()
-        ticker = null
         chip?.let { if (it.isAttachedToWindow) windows.removeViewImmediate(it) }
         chip = null
-        anchor = null
+        chipCorner = null
     }
 
     private fun notification(): Notification {
@@ -242,7 +223,7 @@ class TimerService : Service() {
         val stop = PendingIntent.getService(this, 0, Intent(this, TimerService::class.java).setAction(ACTION_STOP), immutable)
         return Notification.Builder(this, "floating_timer")
             .setSmallIcon(R.drawable.ic_timer_notification)
-            .setContentTitle("IScore floating timer")
+            .setContentTitle("${getString(R.string.app_name)} floating timer")
             .setContentText("Monitoring the apps you selected")
             .setContentIntent(open)
             .setOngoing(true)

@@ -43,8 +43,9 @@ data class SessionRow(
 data class DailyRow(
     val epochDay: Long, val packageId: String, val duration: Long, val opens: Int,
     val lastUsed: Long, val lateNight: Long,
+    val overnight: Long? = null,
 ) {
-    fun metric() = DailyUsage(packageId, LocalDate.ofEpochDay(epochDay), duration, opens, lastUsed, lateNight)
+    fun metric() = DailyUsage(packageId, LocalDate.ofEpochDay(epochDay), duration, opens, lastUsed, lateNight, overnight)
 }
 
 @Entity(tableName = "ingest_checkpoint", primaryKeys = ["id"])
@@ -73,6 +74,17 @@ interface UsageDao {
     @Upsert suspend fun saveCoverage(coverage: List<CoverageRow>)
     @Upsert suspend fun saveSessions(sessions: List<SessionRow>)
     @Upsert suspend fun saveDaily(days: List<DailyRow>)
+    @Upsert suspend fun saveScoreSettings(settings: ScoreSettingsRow)
+    @Upsert suspend fun saveScoreTargets(targets: List<ScoreTargetsRow>)
+
+    @Query("SELECT * FROM score_settings ORDER BY effectiveDay")
+    suspend fun scoreSettings(): List<ScoreSettingsRow>
+
+    @Query("SELECT * FROM score_targets")
+    suspend fun scoreTargets(): List<ScoreTargetsRow>
+
+    @Query("DELETE FROM score_targets")
+    suspend fun clearScoreTargets()
 
     @Query("SELECT * FROM daily_usage ORDER BY epochDay")
     suspend fun days(): List<DailyRow>
@@ -80,14 +92,14 @@ interface UsageDao {
     @Query("SELECT * FROM daily_usage WHERE epochDay >= :first")
     suspend fun daysSince(first: Long): List<DailyRow>
 
+    @Query("SELECT duration FROM daily_usage WHERE epochDay = :day AND packageId = :packageId")
+    suspend fun dailyDuration(day: Long, packageId: String): Long?
+
     @Query("SELECT * FROM coverage ORDER BY start")
     suspend fun coverage(): List<CoverageRow>
 
     @Query("SELECT * FROM coverage WHERE generation = :generation ORDER BY start DESC LIMIT 1")
     suspend fun lastCoverage(generation: Long): CoverageRow?
-
-    @Query("SELECT MIN(start) FROM collection_windows")
-    suspend fun firstWindowStart(): Long?
 
     @Query("SELECT * FROM collection_windows WHERE generation = :generation")
     suspend fun window(generation: Long): CollectionWindow?
@@ -109,8 +121,8 @@ interface UsageDao {
 
 @Database(
     entities = [AppPreference::class, CollectionWindow::class, CoverageRow::class,
-        SessionRow::class, DailyRow::class, Checkpoint::class],
-    version = 1,
+        SessionRow::class, DailyRow::class, Checkpoint::class, ScoreSettingsRow::class, ScoreTargetsRow::class],
+    version = 2,
 )
 abstract class UsageDatabase : RoomDatabase() {
     abstract fun usage(): UsageDao

@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import com.reelcounter.analytics.*
 import com.reelcounter.data.Dashboard
+import java.text.NumberFormat
 import java.time.LocalDate
 
 internal val ScreenPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 26.dp)
@@ -37,7 +38,7 @@ internal fun Today(
     val total = rows.sumOf { it.duration }
     val coverage = data.coverage(day)
     val yesterday = day.minusDays(1)
-    val score = data.score(day)
+    val score = data.brainScore(day)
 
     LazyColumn(contentPadding = ScreenPadding, verticalArrangement = Arrangement.spacedBy(15.dp)) {
         item {
@@ -79,19 +80,17 @@ internal fun Today(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Caption(
                             when {
-                                score?.estimated == true -> "Brain Score · Estimate"
-                                day == data.today && score != null -> "Brain Score · So far"
-                                else -> "Brain Score"
+                                score == null -> "Brain Score"
+                                else -> "Brain Score · ${balanceStatus(day == data.today, score.estimated)}"
                             },
                         )
                         if (score == null) {
                             Text("Insufficient data", style = MaterialTheme.typography.titleLarge)
                         } else {
-                            NumberText(score.value.toString(), 49, Color(score.tier.color))
+                            NumberText("${score.value}/100", 40, Color(score.tier.color))
                             Text(score.tier.label, style = MaterialTheme.typography.titleMedium)
-                            if (score.counted > 0) {
-                                Caption("${scoreDurationText(score.weighted)} weighted · ${WEIGHTED_MINUTES_PER_POINT}m per point")
-                            }
+                            val budget = data.scoreTargets.getValue(day).budgetMinutes
+                            Caption("${scoreMinutesText(score.weightedMinutes)} weighted · $budget min target")
                         }
                     }
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Open score breakdown", tint = Quiet)
@@ -124,6 +123,19 @@ internal fun Today(
             item { Text("No app use recorded for this day.", color = Quiet) }
         }
     }
+}
+
+internal fun balanceStatus(today: Boolean, estimated: Boolean): String = when {
+    today && estimated -> "In progress · Estimate"
+    today -> "In progress"
+    estimated -> "Estimate"
+    else -> "Final"
+}
+
+internal fun scoreMinutesText(minutes: Double): String {
+    val formatter = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 }
+    val amount = if (minutes > 0 && minutes < 0.1) "<${formatter.format(0.1)}" else formatter.format(minutes)
+    return "$amount min"
 }
 
 @Composable
@@ -197,7 +209,7 @@ internal fun RangePicker(ranges: List<Range>, selected: Range, onSelect: (Range)
 }
 
 @Composable
-internal fun Trends(data: Dashboard, onApp: (String) -> Unit) {
+internal fun Trends(data: Dashboard, onApp: (String, LocalDate) -> Unit) {
     var range by rememberSaveable { mutableStateOf(Range.Week) }
     var dayEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
     var scoreEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -208,7 +220,8 @@ internal fun Trends(data: Dashboard, onApp: (String) -> Unit) {
     val days = daysBetween(first, data.today)
     val scoreDays = daysBetween(scoreFirst, data.today)
     val total = data.total(day)
-    val score = data.score(scoreDay)
+    val scores = scoreDays.associateWith(data::brainScore)
+    val score = scores[scoreDay]
 
     LazyColumn(contentPadding = ScreenPadding, verticalArrangement = Arrangement.spacedBy(15.dp)) {
         item { RangePicker(Range.entries, range) { range = it } }
@@ -226,53 +239,54 @@ internal fun Trends(data: Dashboard, onApp: (String) -> Unit) {
                 Section("Social Media")
                 Timeline(days.map { date -> data.point(date, data.social(date).sumOf { it.duration }) }, day,
                     "Social Media use", line = range != Range.Week) { dayEpoch = it.toEpochDay() }
-                data.social(day).take(5).forEach { AppUsageLink(data, it, onApp) }
+                data.social(day).take(5).forEach { AppUsageLink(data, it) { id -> onApp(id, day) } }
             }
         }
         item {
             CardPanel {
                 Section("Brain Score", "7 days")
                 Timeline(
-                    scoreDays.map { date -> Point(date, data.score(date)?.value?.toLong(), date == data.today) },
+                    scoreDays.map { date ->
+                        val reading = scores[date]
+                        Point(date, reading?.value?.toLong(), date == data.today || reading?.estimated == true)
+                    },
                     scoreDay, "Brain Score", format = { "$it / 100" }, scaleMax = 100,
                     onSelect = { scoreEpoch = it.toEpochDay() },
                 )
-                val tierLabel = score?.let { it.tier.label + if (it.estimated) " · Estimate" else "" }
+                val tierLabel = score?.let { "${it.value}/100 · ${it.tier.label} · ${balanceStatus(scoreDay == data.today, it.estimated)}" }
                 Text(tierLabel ?: "Insufficient data", color = score?.let { Color(it.tier.color) } ?: Quiet)
             }
         }
         item { Section("Leading apps", day.format(ShortDate)) }
         val rows = data.rows(day)
         if (rows.isEmpty()) item { Text("No app activity available for this day.", color = Quiet) }
-        items(rows.take(8), key = { it.packageId }) { AppRow(data, it, total, onApp) }
+        items(rows.take(8), key = { it.packageId }) { AppRow(data, it, total) { id -> onApp(id, day) } }
     }
 }
 
 @Composable
 internal fun ScoreDetail(data: Dashboard, day: LocalDate, onApp: (String) -> Unit) {
-    val score = data.score(day)
+    val score = data.brainScore(day)
+    val targets = data.scoreTargets[day]
+    val contributions = score?.contributions.orEmpty().entries.sortedByDescending { it.value }.take(10)
     var replay by remember { mutableIntStateOf(0) }
     LazyColumn(contentPadding = ScreenPadding, verticalArrangement = Arrangement.spacedBy(15.dp)) {
         item {
             CardPanel {
-                val status = when {
-                    score?.estimated == true -> " · Estimate"
-                    day == data.today && score != null -> " · So far"
-                    else -> ""
-                }
+                val status = score?.let { " · ${balanceStatus(day == data.today, it.estimated)}" }.orEmpty()
                 Caption("${day.format(DayLabel)}$status")
                 if (score == null) {
                     Section("Insufficient data")
                     Text(
-                        if (day == data.today) "Start tracking and use an app that counts toward Brain Score."
-                        else "A past day needs continuous tracking and at least one app counted toward Brain Score.",
+                        if (day == data.today) "Brain Score appears when there’s enough tracked activity from included apps."
+                        else "This day has too little activity data for a score.",
                         color = Quiet,
                     )
                 } else {
-                    NumberText(score.value.toString(), 60, Color(score.tier.color))
+                    NumberText("${score.value}/100", 48, Color(score.tier.color))
                     Section(score.tier.label)
                     if (score.estimated) {
-                        Caption("Based on recorded activity. Gaps in tracking can make this score higher.")
+                        Caption("Based on the activity iScore could measure.")
                     }
                     ScoreArt(score.tier, replay = replay)
                     OutlinedButton(onClick = { replay++ }) { Text("Replay") }
@@ -283,42 +297,45 @@ internal fun ScoreDetail(data: Dashboard, day: LocalDate, onApp: (String) -> Uni
             CardPanel {
                 Section("How the score works")
                 Text(
-                    "Each day starts at 100. Every $WEIGHTED_MINUTES_PER_POINT weighted minutes costs one point. Social Media counts 1.5×.",
+                    "Apps share one daily target. Each minute counts 2× for Social, 1× for General, and 0.5× for Hobbies. Time from 11 p.m. to 6 a.m. is also multiplied by 1.5.",
                     color = Quiet,
                 )
-                if (score != null) {
+                if (score != null && targets != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Metric("Counted time", scoreDurationText(score.counted), Modifier.weight(1f))
-                        Metric("Weighted time", scoreDurationText(score.weighted), Modifier.weight(1f))
+                        Metric("Weighted use", scoreMinutesText(score.weightedMinutes), Modifier.weight(1f))
+                        Metric("Shared daily target", "${targets.budgetMinutes} min", Modifier.weight(1f))
+                    }
+                    if (targets.globalPenalty && score.weightedMinutes > targets.budgetMinutes) {
+                        Caption("Daily target penalty applied.")
                     }
                 }
             }
         }
-        if (score?.contributions?.isNotEmpty() == true) {
-            item { Section("Top contributions") }
-            items(score.contributions.take(10), key = { it.packageId }) { contribution ->
-                CardPanel(onClick = { onApp(contribution.packageId) }) {
+        if (contributions.isNotEmpty()) {
+            item { Section("Top apps by weighted use") }
+            items(contributions, key = { it.key }) { (id, minutes) ->
+                CardPanel(onClick = { onApp(id) }) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val label = data.label(contribution.packageId)
-                        AppIcon(data.app(contribution.packageId), label)
+                        val label = data.label(id)
+                        AppIcon(data.app(id), label)
                         Column(Modifier.weight(1f)) {
                             Text(label, style = MaterialTheme.typography.titleMedium)
-                            Caption("${contribution.category.label} · ${if (contribution.category == Category.Social) "1.5×" else "1×"}")
+                            Caption("${scoreMinutesText(minutes)} weighted")
                         }
-                        NumberText(scoreDurationText(contribution.duration), 16)
                     }
                 }
             }
         }
-    }
-}
-
-private fun scoreDurationText(ms: Long): String {
-    val seconds = ms / 1000 % 60
-    return when {
-        ms in 1L until 1000L -> "<1s"
-        ms < MINUTE -> "${seconds}s"
-        seconds == 0L -> durationText(ms)
-        else -> "${durationText(ms)} ${seconds}s"
+        item {
+            CardPanel {
+                Section("Brain Score tiers")
+                Tier.entries.forEach { tier ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(tier.label, Modifier.weight(1f), color = if (tier == score?.tier) Color(tier.color) else Ink)
+                        Caption("${tier.minimum}–${tier.maximum}")
+                    }
+                }
+            }
+        }
     }
 }

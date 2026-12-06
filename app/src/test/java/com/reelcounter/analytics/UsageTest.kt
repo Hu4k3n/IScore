@@ -74,6 +74,28 @@ class UsageTest {
         assertEquals(23 * HOUR, springForward.plusDays(1).start(zone) - midnight)
     }
 
+    @Test fun timerResumesDailyForegroundTimeAcrossVisitsAndCheckpoints() {
+        val zone = ZoneId.of("Asia/Kolkata")
+        val day = LocalDate.of(2026, 12, 5)
+        val midnight = day.start(zone)
+        val started = midnight - 10 * MINUTE
+        val checkpoint = midnight + 3 * MINUTE
+        val now = midnight + 8 * MINUTE
+        val events = listOf(
+            resume(started), pause(midnight + 2 * MINUTE), resume(midnight + 2 * MINUTE, "b"),
+            pause(midnight + 6 * MINUTE, "b"), resume(midnight + 6 * MINUTE),
+        )
+        val committed = replay(ForegroundState(), events, started, checkpoint, apps)
+        val live = replay(committed.state, events, checkpoint, now, apps)
+        val persistedToday = committed.slices.flatMap { split(it, zone) }
+            .filter { it.date == day && it.packageId == "a" }.sumOf { it.duration }
+
+        assertEquals("a", live.state.visit?.packageId)
+        assertEquals(4 * MINUTE, persistedToday + live.foregroundDurationSince("a", midnight))
+        val uncommitted = replay(ForegroundState(), events, started, now, apps)
+        assertEquals(4 * MINUTE, uncommitted.foregroundDurationSince("a", midnight))
+    }
+
     @Test fun knownZeroAndUnknownCoverageAreDistinct() {
         val zone = ZoneId.of("UTC")
         val day = LocalDate.of(2025, 1, 1)

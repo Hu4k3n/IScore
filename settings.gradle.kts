@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "IScore"
+rootProject.name = "iScore"
 include(":app")

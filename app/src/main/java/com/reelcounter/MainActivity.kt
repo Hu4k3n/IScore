@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
         val running by TimerService.running.collectAsStateWithLifecycle()
         var tab by rememberSaveable { mutableStateOf(Tab.Today) }
         var detail by rememberSaveable { mutableStateOf<String?>(null) }
+        var appDetailDay by rememberSaveable { mutableStateOf<Long?>(null) }
         var route by rememberSaveable { mutableStateOf<Subpage?>(null) }
         var selectedDay by rememberSaveable { mutableStateOf<Long?>(null) }
         var importRecent by rememberSaveable { mutableStateOf(false) }
@@ -123,10 +124,15 @@ class MainActivity : ComponentActivity() {
             if (detail != null) detail = null else route = null
         }
 
+        fun openApp(id: String, day: LocalDate? = null) {
+            appDetailDay = day?.takeUnless { it == dashboard.today }?.toEpochDay()
+            detail = id
+        }
+
         val drillDown = detail != null || route != null
         BackHandler(drillDown) { back() }
         val currentDay = selectedDay?.let(LocalDate::ofEpochDay)?.coerceIn(dashboard.firstDay, dashboard.today) ?: dashboard.today
-        val tier = dashboard.score(dashboard.today)?.tier
+        val tier = dashboard.brainScore(dashboard.today)?.tier
 
         ReelTheme(tier) {
             Scaffold(
@@ -177,12 +183,22 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize().padding(padding)) {
                     val id = detail
                     when {
-                        id != null -> AppDetail(dashboard, id, onEdit = { update(id, it) }, onTimer = { editTimer(id, it) })
-                        route == Subpage.Score -> ScoreDetail(dashboard, currentDay) { detail = it }
+                        id != null -> AppDetail(
+                            dashboard, id, onEdit = { update(id, it) }, onTimer = { editTimer(id, it) },
+                            initialDay = appDetailDay?.let(LocalDate::ofEpochDay),
+                            onScoreRule = { edit ->
+                                lifecycleScope.launch {
+                                    repository.editScoreSettings { settings ->
+                                        settings.copy(overrides = settings.overrides + (id to edit(settings.rule(id))))
+                                    }
+                                }
+                            },
+                        )
+                        route == Subpage.Score -> ScoreDetail(dashboard, currentDay) { openApp(it, currentDay) }
                         route == Subpage.Timer -> TimerSettings(
                             dashboard, running, overlayGrant,
                             onEdit = ::editTimer,
-                            onApp = { detail = it },
+                            onApp = { openApp(it) },
                             onOverlay = { showOverlayHelp = true },
                             onSetup = { route = null; tab = Tab.Settings },
                             onCorner = { corner -> lifecycleScope.launch { repository.setCorner(corner) } },
@@ -193,7 +209,7 @@ class MainActivity : ComponentActivity() {
                                         enableNotifications = true
                                     }
                                 } catch (_: IllegalStateException) {
-                                    message = "Android could not start the timer. Try again while IScore is open."
+                                    message = "Android could not start the timer. Try again while iScore is open."
                                 } catch (_: SecurityException) {
                                     message = "Android denied permission to start the timer."
                                 }
@@ -204,10 +220,10 @@ class MainActivity : ComponentActivity() {
                             dashboard, currentDay,
                             onDate = { selectedDay = it.takeUnless { date -> date == dashboard.today }?.toEpochDay() },
                             onScore = { route = Subpage.Score },
-                            onApp = { detail = it },
+                            onApp = { openApp(it, currentDay) },
                             onSetup = { tab = Tab.Settings },
                         )
-                        tab == Tab.Trends -> Trends(dashboard) { detail = it }
+                        tab == Tab.Trends -> Trends(dashboard, ::openApp)
                         else -> SettingsScreen(
                             dashboard, running, importRecent,
                             onImport = { importRecent = it },
@@ -218,6 +234,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onTimer = { route = Subpage.Timer },
                             onDelete = { showDelete = true },
+                            onScoreEdit = { edit -> lifecycleScope.launch { repository.editScoreSettings(edit) } },
                         )
                     }
                 }
@@ -242,7 +259,7 @@ class MainActivity : ComponentActivity() {
             if (enableNotifications && Build.VERSION.SDK_INT >= 33) AlertDialog(
                 onDismissRequest = { enableNotifications = false },
                 title = { Text("Stop timer from notifications") },
-                text = { Text("Allow notifications to use the Stop timer action without reopening IScore. You can also stop it in Settings.") },
+                text = { Text("Allow notifications to use the Stop timer action without reopening iScore. You can also stop it in Settings.") },
                 confirmButton = {
                     TextButton(onClick = {
                         enableNotifications = false
@@ -254,7 +271,7 @@ class MainActivity : ComponentActivity() {
             if (showDelete) AlertDialog(
                 onDismissRequest = { showDelete = false },
                 title = { Text("Delete usage history?") },
-                text = { Text("This clears recorded activity and Brain Scores from this device. Your app preferences will be kept.") },
+                text = { Text("This clears recorded activity and scores from this device. Your app preferences will be kept.") },
                 confirmButton = {
                     TextButton(onClick = {
                         showDelete = false

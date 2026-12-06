@@ -44,6 +44,10 @@ data class Slice(
 data class Coverage(val start: Long, val end: Long)
 data class Replay(val state: ForegroundState, val slices: List<Slice>, val coverage: List<Coverage>)
 
+fun Replay.foregroundDurationSince(packageId: String, start: Long): Long =
+    slices.asSequence().filter { it.packageId == packageId }
+        .sumOf { (it.end - maxOf(start, it.start)).coerceAtLeast(0) }
+
 fun replay(
     initial: ForegroundState,
     events: List<UsageEvent>,
@@ -157,12 +161,14 @@ data class DailyUsage(
     val opens: Int = 0,
     val lastUsed: Long = 0,
     val lateNight: Long = 0,
+    val overnight: Long? = null,
 ) {
     operator fun plus(other: DailyUsage) = copy(
         duration = duration + other.duration,
         opens = opens + other.opens,
         lastUsed = maxOf(lastUsed, other.lastUsed),
         lateNight = lateNight + other.lateNight,
+        overnight = overnight?.let { first -> other.overnight?.let { first + it } },
     )
 }
 
@@ -175,10 +181,14 @@ fun split(slice: Slice, zone: ZoneId): List<DailyUsage> = buildList {
         val date = cursor.date(zone)
         val end = minOf(slice.end, date.plusDays(1).start(zone))
         val night = date.atTime(LocalTime.of(22, 0)).atZone(zone).toInstant().toEpochMilli()
+        val morningEnd = date.atTime(6, 0).atZone(zone).toInstant().toEpochMilli()
+        val eveningStart = date.atTime(23, 0).atZone(zone).toInstant().toEpochMilli()
         add(DailyUsage(
             slice.packageId, date, end - cursor,
             if (slice.open && cursor == slice.start) 1 else 0,
             end, (end - maxOf(night, cursor)).coerceAtLeast(0),
+            (minOf(end, morningEnd) - cursor).coerceAtLeast(0) +
+                (end - maxOf(eveningStart, cursor)).coerceAtLeast(0),
         ))
         cursor = end
     }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.abs
 
@@ -20,7 +21,7 @@ private const val SETTLE_MS = 5_000L
 private const val COMMIT_INTERVAL = 15_000L
 private const val DAY = 24 * HOUR
 
-data class TimerFrame(val permitted: Boolean, val visit: Visit?, val corner: Int, val revision: Long)
+data class TimerFrame(val permitted: Boolean, val elapsedToday: Long?, val corner: Int, val revision: Long)
 
 class UsageRepository(
     private val context: Context,
@@ -37,6 +38,8 @@ class UsageRepository(
     private var preferences = emptyMap<String, AppPreference>()
     private var projectedHistory: List<DailyUsage>? = null
     private var projectedCoverage: List<Coverage>? = null
+    private var scoreTargets: Map<LocalDate, ScoreTargets>? = null
+    private var scoreSettings: List<ScoreSettingsRow>? = null
     private var revision = 0L
     private val mutableRevision = MutableStateFlow(0L)
     val timerRevision = mutableRevision.asStateFlow()
@@ -121,6 +124,7 @@ class UsageRepository(
             dao.clearDaily()
             dao.clearCoverage()
             dao.clearWindows()
+            dao.clearScoreTargets()
             dao.save(cp.copy(
                 generation = generation, cursor = now, importBoundary = now,
                 state = if (cp.enabled) encodeState(visibleActivityState(now)) else "",
@@ -130,6 +134,7 @@ class UsageRepository(
         }
         projectedHistory = null
         projectedCoverage = null
+        scoreTargets = null
         invalidateTimer()
         refreshLocked()
     }
@@ -137,6 +142,17 @@ class UsageRepository(
     suspend fun setCorner(corner: Int) = write {
         dao.save(checkpoint().copy(corner = corner.coerceIn(0, 3)))
         invalidateTimer()
+        refreshLocked()
+    }
+
+    suspend fun editScoreSettings(edit: (ScoreSettings) -> ScoreSettings) = write {
+        val zone = ZoneId.of(checkpoint().zone)
+        val effectiveDay = System.currentTimeMillis().date(zone).plusDays(1)
+        val revisions = scoreSettings ?: dao.scoreSettings().also { scoreSettings = it }
+        val updated = edit(revisions.settingsOn(effectiveDay))
+        require(updated.budgetMinutes in 1..1440)
+        dao.saveScoreSettings(ScoreSettingsRow(effectiveDay.toEpochDay(), updated))
+        scoreSettings = null
         refreshLocked()
     }
 
@@ -188,7 +204,14 @@ class UsageRepository(
         val selected = selectedApps()
         if (!cp.enabled || selected.isEmpty()) return@write TimerFrame(false, null, cp.corner, revision)
         val (_, provisional) = ingest(cp, now)
-        TimerFrame(true, provisional?.state?.visit?.takeIf { it.packageId in selected }, cp.corner, revision)
+        val visit = provisional?.state?.visit?.takeIf { it.packageId in selected }
+        val elapsedToday = if (provisional != null && visit != null) {
+            val zone = ZoneId.of(cp.zone)
+            val day = now.date(zone)
+            val committed = dao.dailyDuration(day.toEpochDay(), visit.packageId) ?: 0L
+            committed + provisional.foregroundDurationSince(visit.packageId, day.start(zone))
+        } else null
+        TimerFrame(true, elapsedToday, cp.corner, revision)
     }
 
     private suspend fun refreshLocked(): Boolean {
@@ -204,13 +227,61 @@ class UsageRepository(
         val zone = ZoneId.of(cp.zone)
         val history = projectedHistory ?: dao.days().map { it.metric() }.also { projectedHistory = it }
         val coverage = projectedCoverage ?: dao.coverage().map { Coverage(it.start, it.end) }.also { projectedCoverage = it }
+        val measured = mergeUsage(history + provisional?.slices.orEmpty().flatMap { split(it, zone) })
+        val observed = mergeCoverage(coverage + provisional?.coverage.orEmpty())
+        val revisions = scoreSettings ?: dao.scoreSettings().also { scoreSettings = it }
+        val targets = refreshScoreTargets(now, zone, measured, observed, revisions, cp.enabled)
         mutableDashboard.value = Dashboard(
             zone, now, cp.enabled, access, catalog.orEmpty(), preferences,
-            mergeUsage(history + provisional?.slices.orEmpty().flatMap { split(it, zone) }),
-            mergeCoverage(coverage + provisional?.coverage.orEmpty()), provisional?.state?.visit, cp.corner,
-            dao.firstWindowStart(),
+            measured, observed, provisional?.state?.visit, cp.corner,
+            targets, revisions.settingsOn(now.date(zone).plusDays(1)),
         )
         return provisional != null || !cp.enabled
+    }
+
+    private suspend fun refreshScoreTargets(
+        now: Long,
+        zone: ZoneId,
+        usage: List<DailyUsage>,
+        observed: List<Coverage>,
+        revisions: List<ScoreSettingsRow>,
+        enabled: Boolean,
+    ): Map<LocalDate, ScoreTargets> {
+        val saved = scoreTargets ?: dao.scoreTargets()
+            .associate { LocalDate.ofEpochDay(it.epochDay) to it.targets() }.also { scoreTargets = it }
+        val today = now.date(zone)
+        val missingDays = buildSet {
+            for (interval in observed) {
+                val last = minOf(today, (interval.end - 1).date(zone))
+                generateSequence(interval.start.date(zone)) { it.plusDays(1) }
+                    .takeWhile { it <= last }
+                    .filter { it !in saved || saved[it]?.version == 2 }
+                    .forEach(::add)
+            }
+            if (enabled && (today !in saved || saved[today]?.version == 2)) add(today)
+        }
+        if (missingDays.isEmpty()) return saved
+
+        val byDate = usage.groupBy { it.date }
+        val additions = missingDays.sorted().associateWith { day ->
+            val settings = revisions.settingsOn(day)
+            val population = if (day == today) {
+                eligible
+            } else {
+                // Retained usage can identify apps removed since this reporting date.
+                val previouslyInstalled = packaged.values.filter { it.firstInstall.date(zone) <= day }.map { it.packageId }
+                val recorded = (0L..14).flatMap { byDate[day.minusDays(it)].orEmpty() }.map { it.packageId }
+                (previouslyInstalled + recorded).toSet()
+            }
+            // Version 2 snapshots only stored the Social apps.
+            val previous = saved[day]
+            val apps = settings.eligibleApps(population) + previous?.apps.orEmpty()
+            ScoreTargets(previous?.budgetMinutes ?: settings.budgetMinutes, previous?.globalPenalty ?: settings.globalPenalty, apps)
+        }
+        database.withTransaction {
+            dao.saveScoreTargets(additions.map { (day, targets) -> ScoreTargetsRow(day.toEpochDay(), targets) })
+        }
+        return (saved + additions).also { scoreTargets = it }
     }
 
     private suspend fun ingest(cp: Checkpoint, now: Long, flush: Boolean = false): Pair<Checkpoint, Replay?> {
@@ -259,7 +330,7 @@ class UsageRepository(
                     dao.saveDaily(additions.map { addition ->
                         val date = addition.date.toEpochDay()
                         val total = existing[date to addition.packageId]?.metric()?.plus(addition) ?: addition
-                        DailyRow(date, total.packageId, total.duration, total.opens, total.lastUsed, total.lateNight)
+                        DailyRow(date, total.packageId, total.duration, total.opens, total.lastUsed, total.lateNight, total.overnight)
                     })
                 }
                 if (stable.coverage.isNotEmpty()) {
@@ -289,6 +360,9 @@ class UsageRepository(
 
     private fun boot() = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
 }
+
+private fun List<ScoreSettingsRow>.settingsOn(day: LocalDate): ScoreSettings =
+    lastOrNull { it.effectiveDay <= day.toEpochDay() }?.settings() ?: ScoreSettings()
 
 private fun encodeState(state: ForegroundState): String = JSONObject().apply {
     put("candidates", JSONObject(state.candidates))
