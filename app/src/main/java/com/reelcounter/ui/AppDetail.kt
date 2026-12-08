@@ -9,10 +9,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.reelcounter.R
 import com.reelcounter.analytics.*
-import com.reelcounter.data.AppPreference
 import com.reelcounter.data.Dashboard
 import java.time.DayOfWeek
 import java.time.Instant
@@ -25,14 +26,16 @@ import kotlin.math.roundToLong
 internal fun AppDetail(
     data: Dashboard,
     id: String,
-    onEdit: ((AppPreference) -> AppPreference) -> Unit,
+    onGoal: (Int?) -> Unit,
+    onCategory: (Category) -> Unit,
     onTimer: (Boolean) -> Unit,
     initialDay: LocalDate? = null,
-    onScoreRule: ((ScoreAppRule) -> ScoreAppRule) -> Unit,
+    onScoringCategory: (BalanceCategory) -> Unit,
+    onAppUse: (AppUse) -> Unit,
 ) {
     val today = data.today
     val preference = data.preference(id)
-    val appRows = data.history.filter { it.packageId == id }.associateBy { it.date }
+    val appRows = remember(data.usage, id) { data.usage.appRows(id) }
     val todayRow = appRows[today]
     val duration = todayRow?.duration ?: 0L
     val coverage = data.coverage(today)
@@ -150,7 +153,7 @@ internal fun AppDetail(
                         DropdownMenu(expanded = showCategory, onDismissRequest = { showCategory = false }) {
                             Category.entries.forEach { category ->
                                 DropdownMenuItem(text = { Text(category.label) }, onClick = {
-                                    onEdit { it.copy(categoryOverride = category.name) }
+                                    onCategory(category)
                                     showCategory = false
                                 })
                             }
@@ -167,21 +170,17 @@ internal fun AppDetail(
         item {
             val rule = data.nextScoreSettings.rule(id)
             CardPanel {
-                Section("Brain Score preferences")
+                Section("${stringResource(R.string.score_name)} preferences")
                 ScoreChoice("Scoring category", rule.category, BalanceCategory.entries, {
                     "${it.label} (${it.multiplier.toString().removeSuffix(".0")}×)"
-                }) {
-                    onScoreRule { current -> current.copy(category = it) }
-                }
-                ScoreChoice("App use", rule.use, AppUse.entries, { it.label }) {
-                    onScoreRule { current -> current.copy(use = it) }
-                }
+                }, onScoringCategory)
+                ScoreChoice("App use", rule.use, AppUse.entries, { it.label }, onAppUse)
                 Caption("The scoring category weights this app’s time toward the shared daily target. Changes apply on the next reporting day.")
             }
         }
     }
     if (showGoal) GoalDialog(preference.goalMinutes, onDismiss = { showGoal = false }) { minutes ->
-        onEdit { it.copy(goalMinutes = minutes) }
+        onGoal(minutes)
         showGoal = false
     }
 }

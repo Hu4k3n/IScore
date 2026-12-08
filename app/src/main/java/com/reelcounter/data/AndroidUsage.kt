@@ -6,14 +6,14 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Process
+import android.os.UserManager
 import com.reelcounter.analytics.Signal
 import com.reelcounter.analytics.UsageEvent
 import java.text.Collator
 
-data class InstalledApp(val packageId: String, val label: String, val icon: Drawable?, val firstInstall: Long)
+internal data class InstalledApp(val packageId: String, val label: String, val firstInstall: Long)
 
 @Suppress("DEPRECATION")
 fun Context.hasUsageAccess(): Boolean {
@@ -26,10 +26,23 @@ fun Context.hasUsageAccess(): Boolean {
     return mode == AppOpsManager.MODE_ALLOWED
 }
 
-class AndroidUsage(private val context: Context) {
+internal interface UsageSource {
+    fun installedApps(): List<InstalledApp>
+    fun hasAccess(): Boolean
+    fun events(start: Long, end: Long): UsageRead
+}
+
+internal sealed interface UsageRead {
+    data class Available(val events: List<UsageEvent>) : UsageRead
+    data object AccessLost : UsageRead
+    data object DeviceLocked : UsageRead
+    data object TemporarilyUnavailable : UsageRead
+}
+
+internal class AndroidUsage(private val context: Context) : UsageSource {
     private val manager = context.getSystemService(UsageStatsManager::class.java)
 
-    fun installedApps(): List<InstalledApp> {
+    override fun installedApps(): List<InstalledApp> {
         val pm = context.packageManager
         val home = pm.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0,
@@ -47,22 +60,25 @@ class AndroidUsage(private val context: Context) {
             .mapNotNull { app ->
                 try {
                     val info = pm.getPackageInfo(app.packageName, 0)
-                    InstalledApp(app.packageName, app.loadLabel(pm).toString(), app.loadIcon(pm), info.firstInstallTime)
+                    InstalledApp(app.packageName, app.loadLabel(pm).toString(), info.firstInstallTime)
                 } catch (_: PackageManager.NameNotFoundException) {
                     null
                 }
             }.sortedWith { first, second -> collator.compare(first.label, second.label) }
     }
 
-    fun events(start: Long, end: Long): List<UsageEvent>? {
-        if (start >= end) return emptyList()
-        if (!context.hasUsageAccess()) return null
+    override fun hasAccess() = context.hasUsageAccess()
+
+    override fun events(start: Long, end: Long): UsageRead {
+        if (start >= end) return UsageRead.Available(emptyList())
+        if (!hasAccess()) return UsageRead.AccessLost
+        if (!context.getSystemService(UserManager::class.java).isUserUnlocked) return UsageRead.DeviceLocked
         val events = try {
             manager.queryEvents(start, end)
         } catch (_: SecurityException) {
-            null
-        } ?: return null
-        return buildList {
+            return UsageRead.AccessLost
+        } ?: return if (hasAccess()) UsageRead.TemporarilyUnavailable else UsageRead.AccessLost
+        return UsageRead.Available(buildList {
             val event = UsageEvents.Event()
             while (events.getNextEvent(event)) {
                 val signal = when (event.eventType) {
@@ -77,6 +93,6 @@ class AndroidUsage(private val context: Context) {
                 }
                 add(UsageEvent(event.timeStamp, signal, event.packageName.orEmpty(), event.className.orEmpty()))
             }
-        }
+        })
     }
 }

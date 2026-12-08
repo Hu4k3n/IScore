@@ -11,7 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 
 class ReelCounterApp : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    val repository: UsageRepository by lazy {
+    internal val repository: UsageRepository by lazy {
         UsageRepository(this, Room.databaseBuilder(this, UsageDatabase::class.java, "reelcounter.db")
             .addMigrations(WELL_BEING_MIGRATION).build())
     }

@@ -1,6 +1,7 @@
 package com.reelcounter.analytics
 
 import com.reelcounter.data.Dashboard
+import com.reelcounter.data.UsageHistory
 import java.time.LocalDate
 import java.time.ZoneId
 import org.junit.Assert.*
@@ -98,12 +99,12 @@ class WellBeingTest {
         val now = today.start(zone) + HOUR
         val dashboard = Dashboard(
             zone = zone, now = now,
-            history = listOf(
+            usage = UsageHistory.from(listOf(
                 DailyUsage("A", yesterday, 40 * MINUTE, overnight = 0),
                 DailyUsage("B", yesterday, 20 * MINUTE, overnight = 0),
                 DailyUsage("A", today, 20 * MINUTE, overnight = 20 * MINUTE),
                 DailyUsage("B", today, MINUTE),
-            ),
+            )),
             observed = listOf(Coverage(yesterday.start(zone), now)),
             scoreTargets = mapOf(
                 yesterday to ScoreTargets(60, false, mapOf("A" to BalanceCategory.Hobbies, "B" to BalanceCategory.Social)),
@@ -112,8 +113,8 @@ class WellBeingTest {
             nextScoreSettings = ScoreSettings(budgetMinutes = 120),
         )
         assertEquals(BrainScore(94, 30.0, true, mapOf("A" to 30.0)), dashboard.brainScore(today))
-        assertNull(dashboard.copy(history = dashboard.history.filterNot { it.date == today && it.packageId == "A" })
-            .brainScore(today))
-        assertEquals(BrainScore(50, 0.0, false), dashboard.copy(history = emptyList()).brainScore(today))
+        val withoutA = UsageHistory.from(dashboard.rows(yesterday) + dashboard.rows(today).filterNot { it.packageId == "A" })
+        assertNull(dashboard.copy(usage = withoutA).brainScore(today))
+        assertEquals(BrainScore(50, 0.0, false), dashboard.copy(usage = UsageHistory.from()).brainScore(today))
     }
 }

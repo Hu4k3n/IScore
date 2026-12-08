@@ -1,5 +1,18 @@
 <resources>
-    <string name="app_name">iScore</string>
+    <string name="app_name">IScore</string>
+    <string name="score_name">iScore</string>
+    <string name="usage_refresh_failed">Usage could not be refreshed. IScore will try again.</string>
+    <string name="usage_save_failed">The change could not be saved. Try again.</string>
+    <string name="usage_access_required">Usage Access is required to collect app activity.</string>
+    <string name="usage_history_deleted">Usage history deleted.</string>
+    <string name="timer_status">Timer · %1$s</string>
+    <string name="timer_starting">Starting</string>
+    <string name="timer_running">Running</string>
+    <string name="timer_stopped">Stopped</string>
+    <string name="timer_access_lost">Grant Usage Access and overlay permission to start the timer.</string>
+    <string name="timer_start_failed">Android could not start the timer. Try again while IScore is open.</string>
+    <string name="timer_overlay_failed">The timer overlay could not be displayed. Try starting the timer again.</string>
+    <string name="timer_monitoring_failed">The timer could not read usage. Try starting it again.</string>
     <style name="Theme.ReelCounter" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#101417</item>
         <item name="android:windowLightStatusBar">false</item>

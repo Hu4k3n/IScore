@@ -1,5 +1,7 @@
 # IScore implementation plan
 
+> Original product plan. See the [refactor plan’s behavior baseline](REFACTOR_IMPLEMENTATION_PLAN.md#behavior-to-preserve) for the current timer and scoring rules.
+
 IScore is an offline Android app for understanding app use in the same way a training dashboard helps you understand activity over time. It will reproduce MinST’s usage analytics and add a live session timer over apps the user individually selects. The visual direction borrows WHOOP’s emphasis on a clear daily reading and drill-downs, with original charts, navigation, and styling.
 
 ## Product decisions

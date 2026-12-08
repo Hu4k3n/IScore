@@ -1,5 +1,7 @@
 # IScore Phase 2 implementation plan
 
+> Historical scoring proposal. See the [refactor plan’s behavior baseline](REFACTOR_IMPLEMENTATION_PLAN.md#behavior-to-preserve) for the calculation used by the app.
+
 Phase 2 uses the daily device-wide digital well-being calculation as **Brain Score**. Each eligible app has an **App Balance Score**. Both use one editable daily screen-time budget, defaulting to **150 minutes (2 hours 30 minutes)**. Recent usage determines how the budget is divided. Overnight usage contributes more to the scores than daytime usage.
 
 The Android app is branded IScore and uses `com.reelcounter` internally. The [Phase 1 implementation plan](IMPLEMENTATION_PLAN.md) describes the original Brain Score calculation. Phase 2 uses its saved eligibility and category rules for the new Brain Score. Per-app goals, usage analytics, and the floating timer continue to use their Phase 1 behavior.

@@ -14,20 +14,25 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.reelcounter.analytics.ScoreSettings
+import androidx.compose.ui.res.stringResource
+import com.reelcounter.R
 import com.reelcounter.data.Dashboard
+import com.reelcounter.timer.TimerState
 
 @Composable
 internal fun SettingsScreen(
     data: Dashboard,
-    running: Boolean,
+    timerState: TimerState,
     importRecent: Boolean,
+    historyPending: Boolean,
     onImport: (Boolean) -> Unit,
     onEnable: () -> Unit,
     onPause: () -> Unit,
     onTimer: () -> Unit,
     onDelete: () -> Unit,
-    onScoreEdit: ((ScoreSettings) -> ScoreSettings) -> Unit,
+    onDailyBudget: (Int) -> Unit,
+    onIncludeWork: (Boolean) -> Unit,
+    onGlobalPenalty: (Boolean) -> Unit,
 ) {
     val scoreSettings = data.nextScoreSettings
     var editBudget by rememberSaveable { mutableStateOf(false) }
@@ -43,9 +48,9 @@ internal fun SettingsScreen(
                     },
                     color = if (data.enabled) LocalAccent.current else Quiet,
                 )
-                Text("iScore uses Android’s activity history to measure foreground use. Your activity and preferences stay on this device.", color = Quiet)
+                Text("${stringResource(R.string.app_name)} uses Android’s activity history to measure foreground use. Your activity and preferences stay on this device.", color = Quiet)
                 if (data.enabled) {
-                    OutlinedButton(onClick = onPause) { Text("Pause analytics") }
+                    OutlinedButton(onClick = onPause, enabled = !historyPending) { Text("Pause analytics") }
                 } else {
                     Row(
                         Modifier.fillMaxWidth().clickable { onImport(!importRecent) },
@@ -57,35 +62,31 @@ internal fun SettingsScreen(
                             Caption("Up to six previous days where Android still has records.")
                         }
                     }
-                    Button(onClick = onEnable) { Text(if (data.access) "Enable analytics" else "Grant Usage Access") }
+                    Button(onClick = onEnable, enabled = !historyPending) { Text(if (data.access) "Enable analytics" else "Grant Usage Access") }
                 }
             }
         }
         item {
             CardPanel {
-                Section("Brain Score")
+                Section(stringResource(R.string.score_name))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Shared daily target", Modifier.weight(1f))
                     TextButton(onClick = { editBudget = true }) { Text("${scoreSettings.budgetMinutes} min") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Include work apps", Modifier.weight(1f))
-                    AccessibleSwitch("Include work apps", scoreSettings.includeWork) { enabled ->
-                        onScoreEdit { it.copy(includeWork = enabled) }
-                    }
+                    AccessibleSwitch("Include work apps", scoreSettings.includeWork, onChecked = onIncludeWork)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Penalty for exceeding the daily target", Modifier.weight(1f))
-                    AccessibleSwitch("Penalty for exceeding the daily target", scoreSettings.globalPenalty) { enabled ->
-                        onScoreEdit { it.copy(globalPenalty = enabled) }
-                    }
+                    AccessibleSwitch("Penalty for exceeding the daily target", scoreSettings.globalPenalty, onChecked = onGlobalPenalty)
                 }
                 Caption("The target is in weighted minutes. Set an app’s scoring category and use in App Detail. Changes apply on the next reporting day.")
             }
         }
         item {
             CardPanel(onClick = onTimer) {
-                Section("Floating timer", if (running) "Running" else "Stopped")
+                Section("Floating timer", stringResource(timerState.label))
                 Text("Choose which apps show their daily usage time.", color = Quiet)
             }
         }
@@ -100,7 +101,7 @@ internal fun SettingsScreen(
             CardPanel {
                 Section("Usage history")
                 Text("Clear recorded app use and scores while keeping your app preferences.", color = Quiet)
-                OutlinedButton(onClick = onDelete) {
+                OutlinedButton(onClick = onDelete, enabled = !historyPending) {
                     Text("Delete usage history", color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -122,7 +123,7 @@ internal fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    minutes?.let { budget -> onScoreEdit { it.copy(budgetMinutes = budget) } }
+                    minutes?.let(onDailyBudget)
                     editBudget = false
                 }, enabled = minutes != null) { Text("Save") }
             },
@@ -134,7 +135,7 @@ internal fun SettingsScreen(
 @Composable
 internal fun TimerSettings(
     data: Dashboard,
-    running: Boolean,
+    timerState: TimerState,
     overlay: Boolean,
     onEdit: (String, Boolean) -> Unit,
     onApp: (String) -> Unit,
@@ -156,8 +157,9 @@ internal fun TimerSettings(
     LazyColumn(contentPadding = ScreenPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             CardPanel {
-                Section(if (running) "Timer running" else "Timer stopped")
-                Text("The timer resumes each app’s daily foreground time and resets at midnight in your reporting time zone.", color = Quiet)
+                Section(stringResource(R.string.timer_status, stringResource(timerState.label)))
+                timerState.failure?.let { Caption(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                Text("The timer appears over selected apps and resumes each app’s daily foreground time. It resets at midnight in your reporting time zone.", color = Quiet)
                 if (!data.enabled || !data.access) {
                     Caption(if (!data.access) "Usage Access required" else "Analytics must be enabled")
                     TextButton(onClick = onSetup) { Text("Open analytics settings") }
@@ -166,7 +168,7 @@ internal fun TimerSettings(
                     Caption("Overlay permission required")
                     TextButton(onClick = onOverlay) { Text("Grant overlay permission") }
                 }
-                if (running) {
+                if (timerState == TimerState.Running || timerState == TimerState.Starting) {
                     OutlinedButton(onClick = onStop) { Text("Stop timer") }
                 } else {
                     Button(onClick = onStart, enabled = data.enabled && data.access && overlay && selected > 0) {
@@ -178,7 +180,8 @@ internal fun TimerSettings(
         }
         item {
             CardPanel {
-                Section("Timer position")
+                Section("Starting corner")
+                Caption("Drag the timer to move it while it’s visible.")
                 Box {
                     OutlinedButton(onClick = { open = true }) { Text("${choices[data.corner]}  ▾") }
                     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -225,3 +228,19 @@ internal fun AccessibleSwitch(label: String, checked: Boolean, enabled: Boolean 
     )
 }
 
+
+private val TimerState.label: Int
+    get() = when (this) {
+        TimerState.Starting -> R.string.timer_starting
+        TimerState.Running -> R.string.timer_running
+        else -> R.string.timer_stopped
+    }
+
+private val TimerState.failure: Int?
+    get() = when (this) {
+        TimerState.AccessRequired -> R.string.timer_access_lost
+        TimerState.StartFailed -> R.string.timer_start_failed
+        TimerState.OverlayFailed -> R.string.timer_overlay_failed
+        TimerState.MonitoringFailed -> R.string.timer_monitoring_failed
+        else -> null
+    }

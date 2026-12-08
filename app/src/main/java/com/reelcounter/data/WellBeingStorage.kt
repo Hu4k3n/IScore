@@ -5,6 +5,7 @@ import androidx.room.PrimaryKey
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.reelcounter.analytics.*
+import org.json.JSONException
 import org.json.JSONObject
 import java.time.ZoneId
 
@@ -25,12 +26,15 @@ data class ScoreSettingsRow(
         }.toString(),
     )
 
-    fun settings(): ScoreSettings = ScoreSettings(
-        budgetMinutes, includeWork, globalPenalty,
-        JSONObject(overrides).entries { rule ->
-            ScoreAppRule(BalanceCategory.valueOf(rule.getString("category")), AppUse.valueOf(rule.getString("use")))
-        },
-    )
+    fun settings(): ScoreSettings? = decodeScoreRow {
+        require(budgetMinutes in 1..1440)
+        ScoreSettings(
+            budgetMinutes, includeWork, globalPenalty,
+            JSONObject(overrides).entries { rule ->
+                ScoreAppRule(BalanceCategory.valueOf(rule.getString("category")), AppUse.valueOf(rule.getString("use")))
+            },
+        )
+    }
 }
 
 @Entity(tableName = "score_targets")
@@ -48,7 +52,9 @@ data class ScoreTargetsRow(
         }.toString(),
     )
 
-    fun targets(): ScoreTargets {
+    fun targets(): ScoreTargets? = decodeScoreRow {
+        require(budgetMinutes in 1..1440)
+        require(rulesVersion == 1 || rulesVersion == 2 || rulesVersion == SCORE_RULES_VERSION)
         val stored = JSONObject(appTargets)
         val apps = when (rulesVersion) {
             1 -> stored.entries { BalanceCategory.valueOf(it.getString("category")) }
@@ -60,8 +66,16 @@ data class ScoreTargetsRow(
         }
         // Version 1 stored every eligible app's category, so its quotas can be discarded here.
         val version = if (rulesVersion == 1) SCORE_RULES_VERSION else rulesVersion
-        return ScoreTargets(budgetMinutes, globalPenalty, apps, version)
+        ScoreTargets(budgetMinutes, globalPenalty, apps, version)
     }
+}
+
+private inline fun <T> decodeScoreRow(decode: () -> T): T? = try {
+    decode()
+} catch (_: JSONException) {
+    null
+} catch (_: IllegalArgumentException) {
+    null
 }
 
 private fun <T> JSONObject.entries(read: (JSONObject) -> T): Map<String, T> =

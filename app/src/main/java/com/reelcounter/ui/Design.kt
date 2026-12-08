@@ -1,5 +1,6 @@
 package com.reelcounter.ui
 
+import android.content.pm.PackageManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,8 +17,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -28,6 +31,8 @@ import androidx.core.graphics.drawable.toBitmap
 import com.reelcounter.analytics.MINUTE
 import com.reelcounter.analytics.Tier
 import com.reelcounter.data.InstalledApp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -103,7 +108,20 @@ internal fun CardPanel(
 
 @Composable
 internal fun AppIcon(app: InstalledApp?, label: String, size: Int = 40) {
-    val icon = remember(app?.icon) { app?.icon?.toBitmap(96, 96)?.asImageBitmap() }
+    val packageManager = LocalContext.current.packageManager
+    var image by remember(app) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(packageManager, app) {
+        if (app != null) {
+            image = withContext(Dispatchers.IO) {
+                try {
+                    packageManager.getApplicationIcon(app.packageId).toBitmap(96, 96).asImageBitmap()
+                } catch (_: PackageManager.NameNotFoundException) {
+                    null
+                }
+            }
+        }
+    }
+    val icon = image
     val shape = RoundedCornerShape((size * .28).dp)
     if (icon != null) {
         Image(icon, null, Modifier.size(size.dp).clip(shape))

@@ -12,55 +12,51 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.graphics.Color
-import android.graphics.PixelFormat
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.hardware.input.InputManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
-import android.view.Gravity
-import android.view.View
-import android.view.WindowInsets
-import android.view.WindowManager
-import android.widget.TextView
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.reelcounter.MainActivity
 import com.reelcounter.R
 import com.reelcounter.ReelCounterApp
 import com.reelcounter.data.hasUsageAccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.Locale
-import kotlin.math.roundToInt
+
+internal enum class TimerState {
+    Stopped, Starting, Running, AccessRequired, StartFailed, OverlayFailed, MonitoringFailed,
+}
 
 class TimerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val repository get() = (application as ReelCounterApp).repository
-    private val windows by lazy { getSystemService(WindowManager::class.java) }
+    private val overlay by lazy { TimerOverlay(this) { finish(TimerState.OverlayFailed) } }
     private val power by lazy { getSystemService(PowerManager::class.java) }
     private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
     private var monitor: Job? = null
-    private var chip: TextView? = null
-    private var chipCorner: Int? = null
     private var started = false
+    private var terminalState: TimerState? = null
     private var receiverRegistered = false
     private val appOps by lazy { getSystemService(AppOpsManager::class.java) }
     private val permissionsChanged = AppOpsManager.OnOpChangedListener { _, _ ->
         scope.launch {
-            if (!hasUsageAccess()) repository.timerStatus()
-            restartPolling()
+            if (terminalState != null) return@launch
+            monitorSafely {
+                if (!hasUsageAccess()) repository.timerStatus()
+                restartPolling()
+            }
         }
     }
 
@@ -72,12 +68,12 @@ class TimerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action != ACTION_START) {
-            stopSelf()
+            finish(TimerState.Stopped)
             return START_NOT_STICKY
         }
-        if (started) return START_NOT_STICKY
-        if (!hasUsageAccess() || !Settings.canDrawOverlays(this)) {
-            stopSelf()
+        if (started || terminalState != null) return START_NOT_STICKY
+        if (!allowed()) {
+            finish(TimerState.AccessRequired)
             return START_NOT_STICKY
         }
         try {
@@ -85,27 +81,24 @@ class TimerService : Service() {
                 this, 11, notification(),
                 if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
             )
+            started = true
+            ContextCompat.registerReceiver(this, screenChanges, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_CONFIGURATION_CHANGED)
+            }, ContextCompat.RECEIVER_NOT_EXPORTED)
+            receiverRegistered = true
+            appOps.startWatchingMode(AppOpsManager.OPSTR_GET_USAGE_STATS, packageName, permissionsChanged)
+            appOps.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, packageName, permissionsChanged)
+            scope.launch {
+                repository.timerRevision.collect { restartPolling() }
+            }
         } catch (_: SecurityException) {
-            stopSelf()
-            return START_NOT_STICKY
+            finish(TimerState.StartFailed)
         } catch (_: IllegalStateException) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        started = true
-        serviceRunning.value = true
-        ContextCompat.registerReceiver(this, screenChanges, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
-            addAction(Intent.ACTION_TIME_CHANGED)
-            addAction(Intent.ACTION_CONFIGURATION_CHANGED)
-        }, ContextCompat.RECEIVER_NOT_EXPORTED)
-        receiverRegistered = true
-        appOps.startWatchingMode(AppOpsManager.OPSTR_GET_USAGE_STATS, packageName, permissionsChanged)
-        appOps.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, packageName, permissionsChanged)
-        scope.launch {
-            repository.timerRevision.collect { restartPolling() }
+            finish(TimerState.StartFailed)
         }
         return START_NOT_STICKY
     }
@@ -114,105 +107,76 @@ class TimerService : Service() {
     private fun awake() = power.isInteractive && !keyguard.isKeyguardLocked
 
     private fun restartPolling() {
+        if (terminalState != null) return
         monitor?.cancel()
-        hide()
-        if (!allowed()) {
-            stopSelf()
-            return
-        }
-        monitor = scope.launch {
-            // Validate consent once even if the phone is locked. Poll UsageEvents
-            // only while the device can show the timer.
-            if (!awake()) {
-                val status = repository.timerStatus()
-                if (!status) stopSelf()
-                return@launch
-            }
-            while (isActive) {
-                if (!allowed()) {
-                    stopSelf()
-                    break
-                }
-                if (!awake()) {
-                    hide()
-                    break
-                }
-                val frame = repository.timerFrame()
-                if (!frame.permitted || !allowed()) {
-                    stopSelf()
-                    break
-                }
-                if (frame.revision == repository.timerRevision.value && awake() && frame.elapsedToday != null) {
-                    show(frame.elapsedToday, frame.corner)
-                } else {
-                    hide()
-                }
-                delay(1000)
-            }
-        }
+        monitor = scope.launch { monitorSafely { poll() } }
     }
 
-    private fun show(elapsedToday: Long, corner: Int) {
-        val seconds = elapsedToday / 1000
-        val display = String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
-        if (chipCorner == corner) {
-            chip?.text = display
-            return
-        }
-        hide()
-        val view = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(14f)
-            typeface = Typeface.MONOSPACE
-            setPadding(dp(11), dp(6), dp(11), dp(6))
-            gravity = Gravity.CENTER
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            background = GradientDrawable().apply {
-                setColor(0xFF141D23.toInt())
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), 0xFF78E5E6.toInt())
-            }
-            text = display
-        }
+    private suspend fun monitorSafely(block: suspend () -> Unit) {
         try {
-            windows.addView(view, layout(corner))
-        } catch (_: SecurityException) {
-            return
-        } catch (_: WindowManager.BadTokenException) {
-            return
-        }
-        chip = view
-        chipCorner = corner
-    }
-
-    private fun layout(corner: Int) = WindowManager.LayoutParams(
-        WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-        PixelFormat.TRANSLUCENT,
-    ).apply {
-        val top = corner < 2
-        val left = corner % 2 == 0
-        // Settings name physical corners, so the position is independent of locale.
-        @Suppress("RtlHardcoded")
-        val horizontal = if (left) Gravity.LEFT else Gravity.RIGHT
-        gravity = (if (top) Gravity.TOP else Gravity.BOTTOM) or horizontal
-        x = dp(12)
-        y = dp(12)
-        if (Build.VERSION.SDK_INT >= 31) {
-            alpha = minOf(.79f, getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch)
-        }
-        if (Build.VERSION.SDK_INT >= 30) {
-            setFitInsetsTypes(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            block()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            finish(TimerState.MonitoringFailed)
         }
     }
 
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+    private suspend fun poll() {
+        if (!allowed()) {
+            finish(TimerState.AccessRequired)
+            return
+        }
+        // Validate consent even while locked. Read OS events only when the device can show the chip.
+        if (!awake()) {
+            if (!render(null, 0)) return
+            if (repository.timerStatus()) stateFlow.value = TimerState.Running
+            else finish(TimerState.Stopped)
+            return
+        }
+        while (currentCoroutineContext().isActive) {
+            if (!allowed()) {
+                finish(TimerState.AccessRequired)
+                return
+            }
+            if (!awake()) {
+                render(null, 0)
+                return
+            }
+            val frame = repository.timerFrame()
+            if (!allowed()) {
+                finish(TimerState.AccessRequired)
+                return
+            }
+            if (!awake()) {
+                render(null, 0)
+                return
+            }
+            if (frame.revision == repository.timerRevision.value) {
+                if (!frame.permitted) {
+                    finish(TimerState.Stopped)
+                    return
+                }
+                if (!render(frame.elapsedToday, frame.corner)) return
+                stateFlow.value = TimerState.Running
+            }
+            delay(1_000)
+        }
+    }
 
-    private fun hide() {
-        chip?.let { if (it.isAttachedToWindow) windows.removeViewImmediate(it) }
-        chip = null
-        chipCorner = null
+    private fun render(elapsed: Long?, corner: Int): Boolean = try {
+        if (elapsed == null) overlay.hide() else overlay.show(elapsed, corner)
+        true
+    } catch (_: RuntimeException) {
+        finish(TimerState.OverlayFailed)
+        false
+    }
+
+    private fun finish(state: TimerState) {
+        if (terminalState != null) return
+        terminalState = state
+        monitor?.cancel()
+        stopSelf()
     }
 
     private fun notification(): Notification {
@@ -232,26 +196,40 @@ class TimerService : Service() {
     }
 
     override fun onDestroy() {
+        scope.cancel()
         if (receiverRegistered) {
             unregisterReceiver(screenChanges)
             appOps.stopWatchingMode(permissionsChanged)
         }
-        scope.cancel()
-        hide()
-        serviceRunning.value = false
+        try {
+            overlay.hide()
+        } catch (_: RuntimeException) {
+            terminalState = TimerState.OverlayFailed
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
+        stateFlow.value = terminalState ?: TimerState.Stopped
         super.onDestroy()
     }
 
     companion object {
         private const val ACTION_START = "com.reelcounter.START_TIMER"
         private const val ACTION_STOP = "com.reelcounter.STOP_TIMER"
-        private val serviceRunning = MutableStateFlow(false)
-        val running = serviceRunning.asStateFlow()
+        private val stateFlow = MutableStateFlow(TimerState.Stopped)
+        internal val state = stateFlow.asStateFlow()
 
-        fun start(context: Context) = ContextCompat.startForegroundService(
-            context, Intent(context, TimerService::class.java).setAction(ACTION_START),
-        )
+        internal fun start(context: Context) {
+            if (stateFlow.value == TimerState.Starting || stateFlow.value == TimerState.Running) return
+            stateFlow.value = TimerState.Starting
+            try {
+                ContextCompat.startForegroundService(
+                    context, Intent(context, TimerService::class.java).setAction(ACTION_START),
+                )
+            } catch (_: IllegalStateException) {
+                stateFlow.value = TimerState.StartFailed
+            } catch (_: SecurityException) {
+                stateFlow.value = TimerState.AccessRequired
+            }
+        }
 
         fun stop(context: Context): Boolean {
             val service = Intent(context, TimerService::class.java)

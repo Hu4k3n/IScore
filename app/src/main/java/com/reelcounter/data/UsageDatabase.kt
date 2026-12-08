@@ -21,7 +21,7 @@ data class AppPreference(
     val categoryOverride: String? = null,
     val counted: Boolean = true,
 ) {
-    val category get() = categoryOverride?.let(Category::valueOf) ?: defaultCategory(packageId)
+    val category get() = Category.entries.firstOrNull { it.name == categoryOverride } ?: defaultCategory(packageId)
 }
 
 @Entity(tableName = "collection_windows", primaryKeys = ["generation"])
@@ -89,8 +89,8 @@ interface UsageDao {
     @Query("SELECT * FROM daily_usage ORDER BY epochDay")
     suspend fun days(): List<DailyRow>
 
-    @Query("SELECT * FROM daily_usage WHERE epochDay >= :first")
-    suspend fun daysSince(first: Long): List<DailyRow>
+    @Query("SELECT * FROM daily_usage WHERE epochDay BETWEEN :first AND :last")
+    suspend fun daysBetween(first: Long, last: Long): List<DailyRow>
 
     @Query("SELECT duration FROM daily_usage WHERE epochDay = :day AND packageId = :packageId")
     suspend fun dailyDuration(day: Long, packageId: String): Long?
